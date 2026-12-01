@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant juridique agentique</title>
+<style>
+  :root { --bg:#f6f7f4; --ink:#1d2320; --muted:#5d6862; --line:#d5dad4; --accent:#1f5f4a; --panel:#fff; --mark:#e3f1ea; --err:#a3341f; --ext:#8a5a00; --extbg:#fbf0d9; --tool:#26567a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141917; --ink:#e6ebe7; --muted:#95a19a; --line:#2c3531; --accent:#6fc2a2; --panel:#1b221f; --mark:#22382f; --err:#f08a76; --ext:#e8b960; --extbg:#3a2f16; --tool:#8ec1ea; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 Georgia, "Times New Roman", serif; }
+  header { padding:1.25rem 1.5rem; border-bottom:1px solid var(--line); display:flex; gap:1rem; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:1.35rem; margin:0; } header a { color:var(--accent); font-size:.9rem; } #status { color:var(--muted); font-size:.85rem; margin-left:auto; }
+  main { max-width:900px; margin:0 auto; padding:1.5rem; }
+  .row { display:flex; gap:.5rem; margin-bottom:.8rem; flex-wrap:wrap; }
+  input[type=text] { flex:1; min-width:240px; padding:.65rem .8rem; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; }
+  button { font:inherit; padding:.55rem .9rem; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); } button:disabled { opacity:.55; cursor:wait; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .meta { color:var(--muted); font-size:.85rem; }
+  h2 { font-size:1.05rem; margin:1.4rem 0 .5rem; }
+  ol#trace { list-style:none; margin:0; padding:0; }
+  .ev { display:grid; grid-template-columns:2rem 6.4rem 1fr 3rem; gap:.5rem; padding:.45rem .6rem; border:1px solid var(--line); border-bottom:none; background:var(--panel); font-size:.9rem; align-items:baseline; }
+  .ev:last-child { border-bottom:1px solid var(--line); }
+  .ev .n, .ev .t { color:var(--muted); font:.78rem ui-monospace, Menlo, monospace; text-align:right; }
+  .ev .txt { word-break:break-word; } .ev.TOOL .txt { font:.82rem ui-monospace, Menlo, monospace; }
+  .badge { font:600 .72rem ui-monospace, Menlo, monospace; letter-spacing:.03em; }
+  .DECISION .badge { color:var(--accent); } .TOOL .badge { color:var(--tool); } .OBSERVATION .badge { color:var(--muted); }
+  .CHECK .badge { color:var(--ext); } .CHECK.ok .badge, .FINAL .badge { color:var(--accent); } .ERROR .badge, .STOP .badge, .CHECK.bad .badge { color:var(--err); }
+  .CHECK.ok { background:var(--mark); } .CHECK.bad { box-shadow:inset 3px 0 0 var(--err); }
+  .live { animation: pulse 1.2s ease-in-out infinite; } @keyframes pulse { 50% { opacity:.45; } }
+  @media (prefers-reduced-motion: reduce) { .live { animation:none; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:1rem 1.2rem; margin-top:1rem; }
+  section.warn { border-color:var(--err); }
+  .answer { white-space:pre-wrap; }
+  .src { border-left:3px solid var(--line); padding:.3rem .8rem; margin:.5rem 0; font-size:.88rem; white-space:pre-wrap; }
+  .src.cited { border-color:var(--accent); background:var(--mark); } .src.externe { border-color:var(--ext); } .src.externe.cited { background:var(--extbg); }
+  .tag { font:.75rem ui-monospace, Menlo, monospace; } .tag.corpus { color:var(--accent); } .tag.externe { color:var(--ext); }
+  .err { color:var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Assistant juridique agentique</h1><a href="/">Recherche d'affaires</a><a href="/extraction">Extraction de relations</a>
+  <span id="status"></span>
+</header>
+<main>
+  <div class="row">
+    <input type="text" id="q" aria-label="Question" placeholder="Posez une question juridique…">
+    <button id="run">Lancer l'agent</button>
+    <button id="new" class="ghost" title="Efface l'affaire et les échanges mémorisés">Nouvelle conversation</button>
+  </div>
+  <div class="meta" id="hint">Exemples : « Dans quels cas un licenciement est-il sans cause réelle et sérieuse ? » · « Que prévoit l'article 1792 du code civil ? » · puis, en suivi : « Et quelle est la solution de cette décision ? »</div>
+
+  <h2>Trace d'exécution</h2>
+  <ol id="trace"></ol>
+  <div id="final"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let session = crypto.randomUUID();
+
+$("new").onclick = () => { session = crypto.randomUUID(); $("trace").innerHTML = ""; $("final").innerHTML = ""; $("hint").textContent = "Mémoire effacée."; };
+
+function addEvent(e) {
+  document.querySelectorAll(".live").forEach(x => x.classList.remove("live"));
+  const cls = e.type + (e.type === "CHECK" ? (e.ok ? " ok" : " bad") : "");
+  const li = document.createElement("li");
+  li.className = "ev " + cls + (e.type === "FINAL" || e.type === "STOP" ? "" : " live");
+  li.innerHTML = `<span class="n">${e.step}</span><span class="badge">${e.type}</span><span class="txt">${esc(e.type === "FINAL" ? "Réponse finale prête (voir ci-dessous)" : e.text)}</span><span class="t">${e.t}s</span>`;
+  $("trace").appendChild(li);
+  if (e.type === "FINAL") renderFinal(e);
+}
+
+function renderFinal(e) {
+  const s = e.stats, tools = Object.entries(s.tools).map(([k, v]) => `${k}×${v}`).join(", ") || "aucun";
+  const cited = e.sources.filter(x => x.cited), other = e.sources.filter(x => !x.cited);
+  const src = x => `<div class="src ${x.source} ${x.cited ? "cited" : ""}"><span class="tag ${x.source}">[${x.id}] ${x.source === "externe" ? "SOURCE EXTERNE" : "CORPUS"}${x.cited ? " · cité" : ""} — ${esc(x.label)}</span>${x.url ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener">lien</a>` : ""}\n${esc(x.text)}</div>`;
+  $("final").innerHTML = `<section class="${e.verified ? "" : "warn"}"><h2 style="margin-top:0">${e.verified ? "Réponse vérifiée" + (e.forced_by_budget ? " (rédaction imposée par la limite d'itérations)" : "") : "Réponse non vérifiée"}</h2>
+    <div class="answer">${esc(e.text)}</div>
+    <p class="meta">Arrêt : ${esc({answered:'réponse choisie par l\'agent', forced_by_budget:'réponse forcée par la limite d\'itérations', max_iterations:'limite d\'itérations sans réponse vérifiée', error:'erreur'}[e.stop_reason] || e.stop_reason)} · ${s.iterations} itération(s) · ${s.llm_calls} appel(s) LLM · outils : ${esc(tools)} · ${s.latency_s}s</p></section>
+    <section><h2 style="margin-top:0">Sources citées</h2>${cited.map(src).join("") || '<p class="meta">Aucune.</p>'}
+    ${other.length ? `<details><summary class="meta">Autres passages consultés (${other.length})</summary>${other.map(src).join("")}</details>` : ""}</section>`;
+}
+
+async function run() {
+  const question = $("q").value.trim(); if (question.length < 3) return;
+  $("run").disabled = true; $("trace").innerHTML = ""; $("final").innerHTML = "";
+  try {
+    const res = await fetch("/api/agent/run", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ question, session_id: session }) });
+    if (!res.ok) throw new Error((await res.json()).detail || "Erreur serveur");
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (chunk.startsWith("data: ")) addEvent(JSON.parse(chunk.slice(6)));
+      }
+    }
+  } catch (e) { $("final").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  document.querySelectorAll(".live").forEach(x => x.classList.remove("live"));
+  $("run").disabled = false;
+}
+$("run").onclick = run;
+$("q").onkeydown = e => { if (e.key === "Enter") run(); };
+fetch("/api/health").then(r => r.json()).then(h => { $("status").textContent = h.ollama ? "Modèle : " + h.model : "Ollama injoignable"; if (!h.ollama) $("status").className = "err"; });
+</script>
+</body>
+</html>
